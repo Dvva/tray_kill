@@ -78,6 +78,8 @@ DEFAULT_CONFIG = {
     "show_background": False,
     # 列表排序方式，取值见 SORT_MODES
     "sort": "name",
+    # 菜单项标签最多显示多少个字符，超出截断并加 …；默认 30（原来 90 的 1/3）
+    "label_max_chars": 30,
 }
 
 _MUTEX_HANDLE = None   # 单实例互斥量，进程存活期间保持引用
@@ -254,6 +256,14 @@ def load_config(path=None):
         logging.warning("未知排序方式 %r，回退为 name", cfg.get("sort"))
         cfg["sort"] = "name"
     cfg["show_background"] = bool(cfg.get("show_background"))
+    try:
+        max_chars = int(cfg.get("label_max_chars", 30))
+    except (TypeError, ValueError):
+        max_chars = 30
+    if max_chars < 5:
+        logging.warning("label_max_chars=%r 过小，回退为 30", cfg.get("label_max_chars"))
+        max_chars = 30
+    cfg["label_max_chars"] = max_chars
     return cfg
 
 
@@ -396,7 +406,7 @@ def _load_icon():
     return user32.LoadIconW(None, ctypes.c_wchar_p(32512))  # IDI_APPLICATION
 
 
-def _menu_label(item, dup_counts):
+def _menu_label(item, dup_counts, max_chars):
     name = item["name"]
     disp = name[:-4] if name.lower().endswith(".exe") else name
     if item["has_window"] and item["title"]:
@@ -407,8 +417,8 @@ def _menu_label(item, dup_counts):
     if dup_counts.get(name.lower(), 0) > 1 or not item["has_window"]:
         label += f" (PID {item['pid']})"
     label = label.replace("&", "&&")   # 菜单里 & 是助记符
-    if len(label) > 90:
-        label = label[:89] + "…"
+    if len(label) > max_chars:
+        label = label[:max(0, max_chars - 1)] + "…"
     return label
 
 
@@ -476,7 +486,8 @@ class TrayApp:
                 cmd += 1
             for it in items:
                 user32.AppendMenuW(hmenu, MF_STRING, cmd,
-                                   _menu_label(it, dup_counts))
+                                   _menu_label(it, dup_counts,
+                                               self.cfg["label_max_chars"]))
                 mapping[cmd] = it["pid"]
                 cmd += 1
             exit_id = cmd

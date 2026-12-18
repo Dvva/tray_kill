@@ -8,18 +8,18 @@ Windows 没有给第三方往任务栏右键菜单加项目的公开接口，所
 
 ```powershell
 # 无控制台窗口运行（推荐）
-pythonw.exe main.py
+pythonw.exe tray_kill.py
 
 # 调试时可见日志输出
-python main.py
+python tray_kill.py
 ```
 
-- 脚本：`main.py`（仅依赖已装的 `psutil`；托盘用纯 ctypes 调 `Shell_NotifyIcon`，无需 pystray / pywin32）
+- 脚本：`tray_kill.py`（仅依赖已装的 `psutil`；托盘用纯 ctypes 调 `Shell_NotifyIcon`，无需 pystray / pywin32）
 - 图标：`icon.ico`（红底白叉）
 - 日志：`%LOCALAPPDATA%\tray_kill\tray_kill.log`
 - 配置文件：`%APPDATA%\tray_kill\config.json`（首次运行自动生成）
 
-开机自启可自行把 `pythonw.exe main.py` 做成快捷方式放进「启动」文件夹（暂未自动安装）。
+已加入开机启动：由 `D:\__Codes\Startup\_boot_manager\boot_list.txt` 里的条目托管（`.py` 条目由管理器用 `pythonw` 静默启动）。
 
 ## 使用
 
@@ -36,6 +36,7 @@ python main.py
 |---|---|---|
 | `show_background` | `false` | 是否同时列出没有可见窗口的后台进程（显示时每项带 PID） |
 | `sort` | `"name"` | 排序方式，见下表 |
+| `label_max_chars` | `30` | 菜单项标签最多显示的字符数（按 Unicode 字符计），超出截断并加 `…`；原来固定 90，默认值取它的 1/3；小于 5 回退为 30 |
 
 `sort` 可选值：
 
@@ -47,17 +48,17 @@ python main.py
 | `memory` | 按占用内存，小 → 大 |
 | `memory_desc` | 按占用内存，大 → 小 |
 
-非法值会回退为 `name`；未知字段忽略。`python main.py --dump-config` 可导出默认配置。
+非法值会回退为 `name`；未知字段忽略。`python tray_kill.py --dump-config` 可导出默认配置。
 
 > 未来加 GUI 配置时直接读写这个 JSON 即可。
 
 ## 命令行
 
 ```
-python main.py --help          # 查看参数
-python main.py --list          # 按当前配置打印软件列表（不启动托盘，用于检查）
-python main.py --dump-config   # 打印默认配置
-python main.py --config 路径   # 指定配置文件
+python tray_kill.py --help          # 查看参数
+python tray_kill.py --list          # 按当前配置打印软件列表（不启动托盘，用于检查）
+python tray_kill.py --dump-config   # 打印默认配置
+python tray_kill.py --config 路径   # 指定配置文件
 ```
 
 ## 已知限制
