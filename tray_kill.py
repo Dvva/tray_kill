@@ -27,6 +27,7 @@ import ctypes
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -213,6 +214,10 @@ kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL,
                                   wintypes.LPCWSTR]
+kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+MUTEX_NAME = "Local\\tray_kill_singleton"
 
 # dwmapi
 dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
@@ -435,8 +440,9 @@ def print_list(cfg):
 
 
 class TrayApp:
-    def __init__(self, cfg):
+    def __init__(self, cfg, config_path=None):
         self.cfg = cfg
+        self._config_path = config_path
         self._hwnd = None
         self._hicon = None
         self._wndproc_ref = None
@@ -463,6 +469,24 @@ class TrayApp:
         except (psutil.AccessDenied, OSError) as exc:
             logging.warning("结束 pid=%s 失败：%s", pid, exc)
             _show_error(f"无法结束该进程（PID {pid}）：权限不足或已退出。")
+
+    def _restart(self):
+        """拉起一个带 --restart 的新实例；它会等本进程退出释放互斥量后接管。"""
+        exe = sys.executable
+        # 调试时用 python.exe 启动的，重启后改用 pythonw.exe，避免弹控制台窗口
+        if os.path.basename(exe).lower() == "python.exe":
+            pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+            if os.path.exists(pythonw):
+                exe = pythonw
+        args = [exe, os.path.abspath(__file__), "--restart"]
+        if self._config_path:
+            args += ["--config", self._config_path]
+        subprocess.Popen(
+            args,
+            creationflags=subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP,
+            close_fds=True)
+        logging.info("已拉起新实例，旧实例即将退出")
 
     def _show_menu(self, hwnd):
         try:
@@ -491,7 +515,9 @@ class TrayApp:
                 mapping[cmd] = it["pid"]
                 cmd += 1
             exit_id = cmd
+            restart_id = cmd + 1
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(hmenu, MF_STRING, restart_id, "重启脚本")
             user32.AppendMenuW(hmenu, MF_STRING, exit_id, "退出托盘强杀")
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -502,6 +528,14 @@ class TrayApp:
             user32.PostMessageW(hwnd, WM_NULL, 0, 0)
             if chosen == exit_id:
                 user32.PostQuitMessage(0)
+            elif chosen == restart_id:
+                try:
+                    self._restart()
+                except Exception as exc:
+                    logging.exception("重启失败")
+                    _show_error(f"重启脚本失败：{exc}")
+                else:
+                    user32.PostQuitMessage(0)
             elif chosen in mapping:
                 self._kill(mapping[chosen])
         finally:
@@ -570,6 +604,21 @@ class TrayApp:
         return 0
 
 
+def _acquire_single_instance(wait_seconds=0.0):
+    """获取单实例互斥量；已存在且 wait_seconds>0 时等旧实例释放。成功返回句柄，否则 None。"""
+    deadline = time.time() + wait_seconds
+    while True:
+        handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        if not handle:
+            return None
+        if ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+            return handle
+        kernel32.CloseHandle(handle)
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="tray_kill",
@@ -581,6 +630,7 @@ def main(argv=None):
                         help="打印默认配置（JSON）后退出")
     parser.add_argument("--config", metavar="路径", default=None,
                         help="使用指定的配置文件（默认 %%APPDATA%%\\tray_kill\\config.json）")
+    parser.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.dump_config:
@@ -598,15 +648,17 @@ def main(argv=None):
         return 0
 
     global _MUTEX_HANDLE
-    _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, "Local\\tray_kill_singleton")
+    _MUTEX_HANDLE = _acquire_single_instance(8.0 if args.restart else 0.0)
     if not _MUTEX_HANDLE:
-        _show_error("初始化失败：无法创建单实例互斥量。")
-        return 1
-    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        if args.restart:
+            logging.warning("重启超时：旧实例未退出，放弃接管")
+            return 1
         _show_error("托盘强杀已经在运行，请在托盘区查看图标。")
         return 0
+    if args.restart:
+        logging.info("新实例已接管")
 
-    app = TrayApp(cfg)
+    app = TrayApp(cfg, args.config)
     try:
         return app.run()
     except Exception as exc:
